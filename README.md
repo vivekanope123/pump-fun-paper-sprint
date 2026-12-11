@@ -13,18 +13,24 @@ replay, ranked by net PnL. Paper money only; no real funds are traded.
 - **Pullback-survivor entry.** A young coin (160–1000 slots old) that has
   already pulled at least 25 SOL of real reserve into its curve, is at most
   ~3.5x its create price, and has pulled back 6–35% from its peak — while
-  broad demand keeps arriving: 30+ distinct buyers and positive net inflow
-  over the last 180 slots, no single wallet over 18% of buy volume (the
-  sybil/bundle shield), no recent shock sell, creator not dumping.
+  broad demand keeps arriving: 45+ distinct buyers and at least 3 SOL of
+  net inflow over the last 180 slots, no single wallet over 18% of buy
+  volume, and a cross-coin sybil shield — over 10% of buy volume from
+  wallets that bought 3+ other mints in the last 3000 slots rejects the
+  coin, since coordinated wallets are one actor, not broad demand. No
+  recent shock sell, creator not dumping.
 - **Proof-gated pyramid.** The first buy is one full size-cap tranche
   (1% of real reserve). Each add is another full cap tranche, sent only
   after the price rises at least 1% above the last buy with flow still net
-  positive — losers stay small, runners compound as their reserve and the
-  cap grow. Up to 16 adds, five positions at most, cash reserve kept back.
+  positive, at most one add per slot — losers stay small, runners compound
+  as their reserve and the cap grow. Up to 16 adds, five positions at
+  most, cash reserve kept back.
 - **Harvest exits.** Stop at −15% of cost, bank 85% at +40%, trailing stop
   once well up, full exit at the graduation door (70 SOL real reserve,
-  before completion), shock-sell and stale/time exits so position slots
-  keep recycling.
+  before completion), shock-sell exit, a shock-buy front-run exit (one buy
+  over 16% of the reserve while above water: sell into that inflow before
+  the shock seller who follows it), and stale/time exits so position
+  slots keep recycling.
 - **Guardrail probes.** Tiny 0.021 SOL round trips on liquid curves keep
   the 20-coin minimum-bar pace when the selective main lane is quiet.
 - **Circuit breaker.** Equity 28% below its peak scales new stakes to 45%.
