@@ -323,7 +323,10 @@ class Bot:
         # ---- guardrail probes: keep the 20-coin round-trip pace ----
         for mint, sent in list(self.probes.items()):
             if mint not in state.positions and mint not in pending_buy and slot - sent > 30:
+                # the probe buy was refused and never landed: the coin has
+                # no round trip yet, so it may be probed again later
                 self.probes.pop(mint, None)
+                self.probed.discard(mint)
         elapsed = slot - self.first_slot
         pace_needed = PROBE_TARGET * elapsed / 100_000
         if (slots_free > 0 and not self.probes and len(orders) < 15
