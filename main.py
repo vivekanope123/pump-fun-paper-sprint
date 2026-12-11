@@ -7,19 +7,27 @@ full window):
 * Entry lane - a young coin (160-1000 slots old) that already pulled real
   SOL into its curve (real reserve >= 25 SOL, price at most ~3.5x the create
   price), then pulled back 6-35% from its peak while broad demand kept
-  arriving: over the last 180 slots at least 30 distinct buyers, net inflow
-  positive, and no single wallet over 18% of buy volume (the sybil /
-  bundle shield - one wallet dominating the tape is a dump waiting).
+  arriving: over the last 180 slots at least 45 distinct buyers, net inflow
+  of at least 3 SOL, and no single wallet over 18% of buy volume. A
+  cross-coin sybil shield also rejects the coin when over 10% of its buy
+  volume comes from wallets that bought at least 3 other mints in the last
+  3000 slots - coordinated wallets spraying many launches are one actor,
+  not broad demand, and their exit is correlated.
 * Sizing - the first buy is one full size-cap tranche (1% of real reserve).
   Adds are proof-gated: another full cap tranche only after the price has
   risen at least 1% above the last buy and flow is still net positive with
-  at least 5 buyers in the window, up to 16 adds. Losers stay small;
-  runners get compounded size as their reserve (and so the cap) grows.
+  at least 5 buyers in the window, up to 16 adds, at most one add per slot
+  (the 2-slot fill latency still leaves each add proof-gated on a fill).
+  Losers stay small; runners get compounded size as their reserve (and so
+  the cap) grows.
 * Exits - stop at -15% of cost, bank 85% at +40%, trailing stop 24% from
   the peak value once up 35%, full exit at the graduation door (real
   reserve >= 70 SOL, before completion), shock-sell exit when one sell
-  over 10% of the reserve lands while the position is not well up, and a
-  stale/time exit so the five position slots keep recycling.
+  over 10% of the reserve lands while the position is not well up, a
+  shock-buy front-run exit (one buy over 16% of the reserve in the window
+  while the position is above water: sell into that inflow before the
+  shock seller who follows it), and a stale/time exit so the five
+  position slots keep recycling.
 * Guardrail probes - the bar needs round trips of >= 0.01 SOL on at least
   20 coins. The main lane is selective, so when the round-trip pace lags
   the elapsed slots the bot runs tiny 0.021 SOL probes on liquid curves
@@ -46,8 +54,10 @@ SOL = 1_000_000_000
 MIN_RQ, MAX_RQ = 25.0, 76.0
 MIN_AGE, MAX_AGE = 160, 1000
 WINDOW = 180
-MIN_BUYERS, MIN_BUYS, MIN_NET = 30, 12, 1.5
+MIN_BUYERS, MIN_BUYS, MIN_NET = 45, 12, 3.0
 MAX_BUYER_SHARE = 0.18
+SYBIL_MINTS, SYBIL_SHARE, SYBIL_WINDOW = 3, 0.10, 3000
+SHOCK_BUY = 0.16
 DIP_MIN, DIP_MAX = 0.06, 0.35
 MAX_RUNUP = 3.5
 SHOCK_SELL = 0.10
@@ -55,7 +65,7 @@ CREATOR_SELL_BLOCK = 0.5
 # Sizing / adds
 STAKE_FRAC, STAKE_CAP = 1.5, 25.0
 FIRST_FRAC = 0.06
-ADD_UP, ADD_GAP, MAX_ADDS = 0.01, 3, 16
+ADD_UP, ADD_GAP, MAX_ADDS = 0.01, 1, 16
 RESERVE_FRAC = 0.10
 BUY_SLIP = 2500
 # Exits
@@ -79,6 +89,7 @@ class Bot:
         self.probes = {}     # mint -> slot the guardrail probe was sent
         self.probed = set()  # mints already used for a probe (distinct count)
         self.roundtrips = 0
+        self.wallet_mints = {}  # buyer wallet -> {mint: last slot bought}
         self.first_slot = None
         self.peak_equity = 10.0
 
@@ -98,6 +109,7 @@ class Bot:
         hi = 0.0
         trough = float("inf")
         big_sell = 0.0
+        big_buy = 0.0
         creator_net = 0.0
         creator = self.meta[mint]["creator"]
         for sl, is_buy, q, user, pr, rq in tape:
@@ -110,6 +122,8 @@ class Bot:
                 buyvol += q
                 net += q
                 buyers[user] = buyers.get(user, 0.0) + q
+                if rq > 0:
+                    big_buy = max(big_buy, q / rq)
                 if user == creator:
                     creator_net += q
             else:
@@ -124,8 +138,9 @@ class Bot:
         return {
             "net": net, "buys": buys, "buyers": len(buyers), "buyvol": buyvol,
             "hi": hi, "trough": trough, "big_sell": big_sell,
+            "big_buy": big_buy,
             "max_share": max(buyers.values()) / buyvol if buyvol else 1.0,
-            "creator_net": creator_net,
+            "creator_net": creator_net, "buyers_map": buyers,
         }
 
     def value_ratio(self, state, mint):
@@ -168,6 +183,8 @@ class Bot:
                 if pr > self.meta[mint]["peak_price"]:
                     self.meta[mint]["peak_price"] = pr
                 traded.append(mint)
+                if e["is_buy"] and e.get("user"):
+                    self.wallet_mints.setdefault(e["user"], {})[mint] = slot
             elif kind == "CompleteEvent":
                 self.pos.pop(mint, None)
                 self.probes.pop(mint, None)
@@ -220,7 +237,8 @@ class Bot:
                 or (slot - pos["entry_slot"] > STALE_SLOTS
                     and ratio < 1 + STALE_GAIN and pos["adds"] >= 1)
                 or (feat and feat["big_sell"] > SHOCK_SELL and ratio < 1.15)
-                or (feat and feat["net"] < -0.35 * rq and ratio < 1.1))
+                or (feat and feat["net"] < -0.35 * rq and ratio < 1.1)
+                or (feat and feat["big_buy"] > SHOCK_BUY and ratio > 1.0))
             if exit_all:
                 orders.append({"side": "sell", "mint": mint,
                                "token_amount": hold.token_amount, "max_slippage_bps": 10000})
@@ -292,9 +310,16 @@ class Bot:
                     continue
                 if feat["creator_net"] < -CREATOR_SELL_BLOCK:
                     continue
+                cross = sum(
+                    v for u, v in feat["buyers_map"].items()
+                    if sum(1 for m2, sl2 in self.wallet_mints.get(u, {}).items()
+                           if m2 != mint and slot - sl2 <= SYBIL_WINDOW)
+                    >= SYBIL_MINTS)
+                if feat["buyvol"] and cross / feat["buyvol"] > SYBIL_SHARE:
+                    continue
                 if feat["trough"] > 0 and pr / feat["trough"] - 1 < 0.03:
                     continue
-                if pr < feat["hi"] * 0.82:
+                if pr < feat["hi"] * 0.75:
                     continue
                 score = feat["net"] * math.sqrt(feat["buyers"]) * (1 - dip)
                 candidates.append((-score, mint, pr))
